@@ -17,6 +17,16 @@ if [ ! -f /etc/apt/sources.list.d/github-cli.list ]; then
     > /etc/apt/sources.list.d/github-cli.list
 fi
 
+# Current git from the git-core PPA: noble's 2.43 rejects repos with the relativeWorktrees
+# extension (git 2.48), which jj sets when `jj workspace add` makes a colocated workspace.
+if [ ! -f /etc/apt/sources.list.d/git-core.list ]; then
+  curl -fsSL 'https://keyserver.ubuntu.com/pks/lookup?op=get&search=0xF911AB184317630C59970973E363C90F8F1B6217' \
+    | gpg --batch --yes --dearmor -o /etc/apt/keyrings/git-core-ppa.gpg
+  chmod go+r /etc/apt/keyrings/git-core-ppa.gpg
+  echo "deb [signed-by=/etc/apt/keyrings/git-core-ppa.gpg] https://ppa.launchpadcontent.net/git-core/ppa/ubuntu $(. /etc/os-release && echo "$VERSION_CODENAME") main" \
+    > /etc/apt/sources.list.d/git-core.list
+fi
+
 # Node LTS from NodeSource: needed by T3 Code's remote server, ccstatusline, and npm-installed tools.
 if [ ! -f /etc/apt/sources.list.d/nodesource.list ]; then
   curl -fsSL https://deb.nodesource.com/setup_22.x | bash -
@@ -28,7 +38,8 @@ fi
 # The diversion must exist before apt installs gh, and it survives gh upgrades.
 dpkg-divert --local --rename --divert /usr/bin/gh.real --add /usr/bin/gh
 
-# openjdk-21 is the native arm64 JVM for running hail; see "JVM" in the README.
+# openjdk-21 is the native arm64 JVM for running hail, and hail loads BLAS and LAPACK through JNA,
+# which needs the unversioned .so links from the -dev packages; see "JVM" in the README.
 apt-get update
 apt-get install -y --no-install-recommends \
   build-essential cmake pkg-config libssl-dev clang lld mold \
@@ -37,7 +48,7 @@ apt-get install -y --no-install-recommends \
   fish tmux vim ripgrep fd-find jq \
   python3 python3-venv \
   nodejs \
-  openjdk-21-jdk-headless
+  openjdk-21-jdk-headless libopenblas-dev liblapack-dev
 
 ln -sfn "$(command -v fdfind)" /usr/local/bin/fd
 ln -sfn /usr/local/bin/gh /usr/bin/gh

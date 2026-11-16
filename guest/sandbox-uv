@@ -5,9 +5,10 @@
 # here; the real uv lives in ~/.local/opt/uv.
 #
 # The venv is /mnt/lima-cargo/venv/<root basename>-<hash of root path>/env, where root is what
-# `uv workspace dir` prints. A UV_PROJECT_ENVIRONMENT set by hand wins; one under the venv root was
-# placed by an outer call of this wrapper, so this call places its own. `uv pip` ignores
-# UV_PROJECT_ENVIRONMENT, so it also gets VIRTUAL_ENV, unless that is set too.
+# `uv workspace dir` prints, or for a pyproject.toml without a [project] table (hail's), its dir.
+# A UV_PROJECT_ENVIRONMENT set by hand wins; one under the venv root was placed by an outer call of
+# this wrapper, so this call places its own. `uv pip` ignores UV_PROJECT_ENVIRONMENT, so it also
+# gets VIRTUAL_ENV, unless that is set too.
 set -euo pipefail
 REAL_UV="$HOME/.local/opt/uv/uv"
 ROOT=/mnt/lima-cargo/venv
@@ -23,20 +24,36 @@ esac
 # workspace dir must look where the real command looks. Arguments after `--` belong to the
 # program being run, not to uv.
 location=()
+start=.
 command=
 args=("$@")
 for ((i = 0; i < ${#args[@]}; i++)); do
   case "${args[i]}" in
-    --project | --directory) location+=("${args[i]}" "${args[i+1]:-}"); i=$((i + 1)) ;;
-    --project=* | --directory=*) location+=("${args[i]}") ;;
+    --project | --directory) location+=("${args[i]}" "${args[i+1]:-}"); start=${args[i+1]:-.}; i=$((i + 1)) ;;
+    --project=* | --directory=*) location+=("${args[i]}"); start=${args[i]#*=} ;;
     --) break ;;
     -*) ;;
     *) [ -n "$command" ] || command=${args[i]} ;;
   esac
 done
 
-# Outside a uv workspace (uv tool, uv python, a bare script, ...) there is nothing to place.
-ws=$("$REAL_UV" workspace dir "${location[@]}" 2>/dev/null) || exec "$REAL_UV" "$@"
+# The dir of the nearest pyproject.toml at or above $1.
+pyproject_dir() {
+  local d
+  d=$(cd "$1" 2>/dev/null && pwd) || return 1
+  while :; do
+    [ -f "$d/pyproject.toml" ] && { printf '%s\n' "$d"; return 0; }
+    [ "$d" != / ] || return 1
+    d=$(dirname "$d")
+  done
+}
+
+# Outside a uv workspace (uv tool, uv python, a bare script, ...) there is nothing to place, except
+# under a pyproject.toml whose lookup failed, i.e. one without a [project] table: `uv run` still
+# treats its dir as a workspace root and makes a .venv there, which in a main checkout is the host's
+# own venv. `uv venv` honours UV_PROJECT_ENVIRONMENT only when run in that dir.
+ws=$("$REAL_UV" workspace dir "${location[@]}" 2>/dev/null) || ws=$(pyproject_dir "$start") ||
+  exec "$REAL_UV" "$@"
 
 [ -d "$ROOT" ] || { echo "uv: $ROOT is missing; is the cargo disk mounted?" >&2; exit 1; }
 dir="$ROOT/$(basename "$ws")-$(printf '%s' "$ws" | sha256sum | cut -c1-8)"

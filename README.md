@@ -12,7 +12,7 @@ disk for build output, Rosetta binfmt on, no containerd.
 | Path | Purpose |
 | --- | --- |
 | `sandbox.yaml` | Lima template. Mounts, resources, and provision steps that reference the files below. |
-| `provision/system.sh` | Root provisioning: apt packages, cross gcc, mold, gh, Node, OpenJDK 21, jj, ast-grep, pyright, swap, fish as login shell. |
+| `provision/system.sh` | Root provisioning: apt packages, git from the git-core PPA, cross gcc, mold, gh, Node, OpenJDK 21 and BLAS/LAPACK, jj, ast-grep, pyright, swap, fish as login shell. |
 | `provision/user.sh` | User provisioning: fish and jj config, rustup (nightly default + stable, x86_64 target), cargo config, cargo wrapper link, kache and its daemon, cargo-binstall, cargo-nextest, uv and the uv wrapper link, claude, npm user prefix, codex, humanlayer CLI and its daemon unit, agent config symlinks. |
 | `guest/sandbox-sync` | Installed at `/usr/local/bin/sandbox-sync` in the guest. Regenerates agent config from `~/.agents`. |
 | `guest/sandbox-cargo`, `guest/sandbox-uv`, `guest/sandbox-gc` | Installed in `/usr/local/bin`, with `~/.local/bin/cargo` and `~/.local/bin/uv` linked to the wrappers. Per-cargo-workspace target dirs and per-uv-workspace venvs, see below. |
@@ -87,7 +87,9 @@ and mounts it writable, so a project's workspaces are visible exactly when the p
 Workspaces of other repos can live in `~/dev/workspaces` too; the sandbox never sees them.
 
 Workspaces are colocated: each is a jj workspace and a git worktree. `jj workspace add` makes them
-so in a colocated repo since jj 0.46. Codex resolves a git worktree to its main checkout for trust,
+so in a colocated repo since jj 0.46, with relative paths, which turns on git's `relativeWorktrees`
+extension for the whole repo. Ubuntu 24.04's git 2.43 refuses such a repo outright, so the guest
+installs current git from the git-core PPA. Codex resolves a git worktree to its main checkout for trust,
 so the project's trust entry covers its workspaces.
 
 T3 Code and Zed create plain git worktrees. `jj-adopt-worktree [PATH]` turns one into a workspace,
@@ -237,6 +239,12 @@ and `--directory`, and exports `UV_PROJECT_ENVIRONMENT`; an existing one wins. `
 that variable, so for `uv pip` the wrapper also sets `VIRTUAL_ENV` unless it is set. Outside a uv
 workspace the wrapper runs the real uv in `~/.local/opt/uv` unchanged. `uvx` links straight to it.
 
+A `pyproject.toml` without a `[project]` table, like hail's, which only configures tools, is not a
+uv workspace, but `uv run` still treats its dir as one and makes a `.venv` there. In a main
+checkout that would replace the host's venv. So when `uv workspace dir` fails, the wrapper keys the
+venv on the dir of the nearest `pyproject.toml` instead. `uv venv` honours `UV_PROJECT_ENVIRONMENT`
+only when run in that dir; from a subdir it still makes `./.venv`.
+
 - A `.venv` on the mount lands on the host disk. It was a full 1.4 GiB copy per workspace, since
   uv cannot hardlink from its cache on another filesystem.
 - A main checkout's `.venv` belongs to the host: macOS uv made it, and the guest must not replace
@@ -255,7 +263,12 @@ dir once that path is gone.
 
 OpenJDK 21, arm64, from Ubuntu's apt archive (`openjdk-21-jdk-headless`), for running hail through
 `uv run`. 21 matches hail main. `java` is found through `/usr/bin/java`; nothing sets `JAVA_HOME`.
-The JDK rather than the JRE is there for `jcmd`, `jstack`, `jmap` and `jfr`.
+The JDK rather than the JRE is there for `jcmd`, `jstack`, `jmap` and `jfr`. Mill does not use it:
+it downloads its own JDK 21 through Coursier.
+
+hail's linear algebra loads `blas` and `lapack` through JNA, which looks for the unversioned
+`libblas.so` and `liblapack.so`. Only the `-dev` packages provide those links, so `system.sh`
+installs `libopenblas-dev` and `liblapack-dev`.
 
 - `hl.identity_by_descent` fails: hail ships its native `libhail.so` only for x86_64 Linux, and
   that is the only operation that loads it. `hl.init`, reading tables, and `to_spark` do not.
@@ -263,6 +276,36 @@ The JDK rather than the JRE is there for `jcmd`, `jstack`, `jmap` and `jfr`.
   unofficially; its known gap is the Arrow paths (`toPandas` with Arrow, pandas UDFs).
 - Don't use an x86_64 JVM under Rosetta to get `libhail.so`: it uses AVX, which gave SIGILL under
   Rosetta on macOS (hail#14000), and x86 JVMs under Rosetta have a history of intermittent crashes.
+
+### hail
+
+hail is a project at `~/dev/hail`, built with Mill from `hail/` inside it, on both the host and the
+guest. Mill keeps its daemon, locks and caches in its output dir, with absolute paths to its own
+JDK, so the two sides cannot share one. The guest sets `MILL_OUTPUT_DIR=sandbox.out` in the fish
+config and the HumanLayer unit. Mill resolves it against the dir it runs in, so each checkout gets
+its own `hail/sandbox.out` next to the host's `hail/out`, on the mount. hail's `.gitignore` covers
+it through `*.out`, and the host's `mill clean` leaves it alone. Run Mill from `hail/`, where
+`build.mill` is: from a subdir it finds no build and puts the output dir there.
+
+- hail's Makefile hardcoded `out/...` before it honoured `MILL_OUTPUT_DIR`. In a checkout based on
+  an older commit, `make` targets that copy Mill output fail in the guest; `./mill` works.
+- Python finds the JVM side through `python/hail/backend/hail.jar` and `extra_classpath`, which
+  `make install-editable` (and so `make pytest`) copies there from Mill's output. `extra_classpath`
+  lists absolute paths into the Coursier cache of the OS that built it, so in one checkout, Python
+  hail works only on the side that last ran `make install-editable`. The host installs from the
+  main checkout, the guest from workspaces. To switch sides in a checkout, delete
+  `hail/python/hail/backend/hail.jar`, `hail/python/hail/backend/extra_classpath` and the
+  `hail/install-editable` stamp, then rerun `make install-editable`. JVM tests (`./mill hail.test`)
+  are not affected.
+- The venv comes from the `uv` wrapper (see Python venvs): `uv venv --seed --python 3.12` at the
+  checkout root, then `uv run make -C hail install-editable` and `uv run make -C hail pytest`, so
+  the Makefile's `python3 -m pip` uses that venv. In a dev checkout hail's `setup.py` relaxes
+  pyspark to the major version, so a fresh venv gets the newest pyspark, and `hl.init()` fails
+  hail's Spark compatibility check. `uv pip install pyspark==<SPARK_VERSION from hail/Makefile>`
+  fixes it.
+- Each Mill daemon is a JVM with up to 4 GiB of heap (`hail/.mill-jvm-opts`), one per checkout
+  that builds. `MILL_SERVER_TIMEOUT_MILLIS` shortens how long an idle one stays, if memory gets
+  tight.
 
 ### Linking and memory
 

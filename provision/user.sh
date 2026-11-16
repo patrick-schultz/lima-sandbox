@@ -15,6 +15,9 @@ fish_add_path --global --move "$HOME/.local/bin" "$HOME/.cargo/bin"
 # uv's cache shares the XFS disk with the venvs from the uv wrapper, so installs are reflink clones.
 set -gx UV_CACHE_DIR /mnt/lima-cargo/uv-cache
 set -gx UV_LINK_MODE clone
+# Mill keeps its daemon and caches in out/, which the host's Mill also uses. A relative dir is
+# resolved against each checkout's build root, so every checkout gets its own; *.out is ignored.
+set -gx MILL_OUTPUT_DIR sandbox.out
 EOF
 
 # --- jj identity ------------------------------------------------------------------
@@ -167,7 +170,7 @@ ConditionPathExists=%h/.humanlayer/riptide/workos-session-prod.json
 Type=simple
 WorkingDirectory=%h
 Environment=PATH=%h/.local/bin:%h/.cargo/bin:/usr/local/bin:/usr/bin:/bin
-Environment=UV_CACHE_DIR=/mnt/lima-cargo/uv-cache UV_LINK_MODE=clone
+Environment=UV_CACHE_DIR=/mnt/lima-cargo/uv-cache UV_LINK_MODE=clone MILL_OUTPUT_DIR=sandbox.out
 ExecStart=%h/.local/bin/humanlayer daemon launch
 Restart=always
 RestartSec=5s

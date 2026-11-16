@@ -30,6 +30,8 @@ mountType: virtiofs
 mounts:
 - location: "~/dev/datafusion-sandbox"
   writable: true
+- location: "~/dev/hail"
+  writable: true
 - location: "~/dev/vortex"
   writable: true
 - location: "~/.agents"
