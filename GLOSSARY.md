@@ -1,12 +1,12 @@
 # Glossary
 
 **Project**
-A repo whose main checkout is mounted in the sandbox at its host path, e.g. `~/dev/vortex`.
+A repo whose main checkout is directly in `~/dev`, e.g. `~/dev/vortex`. The sandbox shares all of
+`~/dev` at its host path, so every Project is visible there.
 
 **Workspace**
 A colocated jj workspace of a repo, and therefore also a git worktree. Lives at
-`~/dev/workspaces/<repo>/<name>`, whether jj, T3 Code, Zed, or a person created it. Only
-Workspaces of a Project are visible in the sandbox.
+`~/dev/workspaces/<repo>/<name>`, whether jj, T3 Code, Zed, or a person created it.
 _Avoid_: worktree (except when talking about what a tool created before adoption)
 
 **Adopt**

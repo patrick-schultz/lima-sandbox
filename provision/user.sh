@@ -73,10 +73,13 @@ sandbox-gc
 # Give what the cleanup freed back to the host now rather than at the next hourly trim.
 sudo systemctl start --no-block lima-cargo-trim.service
 
-# Forget jj workspaces whose directory a tool removed, in every mounted jj repo. A failure in one
-# repo must not stop provisioning.
-findmnt -rn -t virtiofs -o TARGET | while read -r dir; do
-  [ ! -d "$dir/.jj" ] || jj-adopt-worktree --gc "$dir" || true
+# Forget jj workspaces whose directory a tool removed, in every project: each jj repo that is a
+# host mount or directly inside one, such as ~/dev/hail. A failure in one repo must not stop
+# provisioning.
+findmnt -rn -t virtiofs -o TARGET | grep '^/Users/' | while read -r mnt; do
+  for dir in "$mnt" "$mnt"/*/; do
+    [ ! -d "$dir/.jj" ] || jj-adopt-worktree --gc "${dir%/}" || true
+  done
 done
 
 # kache caches rustc outputs across workspaces, so a fresh workspace's target dir fills from hits.
@@ -143,6 +146,10 @@ command -v cargo-nextest >/dev/null || cargo binstall cargo-nextest --no-confirm
 ln -sfn /usr/local/bin/sandbox-uv "$HOME/.local/bin/uv"
 ln -sfn "$HOME/.local/opt/uv/uvx" "$HOME/.local/bin/uvx"
 command -v claude >/dev/null || curl -fsSL https://claude.ai/install.sh | bash
+# Antigravity CLI. It updates itself in place in ~/.local/bin. The installer also appends a PATH
+# line to ~/.bashrc, ~/.profile and the fish config; the fish config is rewritten above on every
+# boot, and ~/.local/bin is already first on PATH, so the lines change nothing.
+[ -x "$HOME/.local/bin/agy" ] || curl -fsSL https://antigravity.google/cli/install.sh | bash
 
 # --- user npm globals ------------------------------------------------------------------
 # User-level npm globals go to ~/.local. The system prefix /usr is root-owned, and both tools

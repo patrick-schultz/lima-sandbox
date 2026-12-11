@@ -21,18 +21,15 @@ cpus: 8
 memory: 16GiB
 disk: 100GiB
 
-# Whitelist of host directories. Projects mount at their host path so jj, editor
-# workspaces and cargo lockfiles see identical paths on both sides.
+# Host directories the guest sees. All of ~/dev is shared, at its host path so jj, editor
+# workspaces and cargo lockfiles see identical paths on both sides. Every repo in it is a project,
+# and ~/dev/workspaces holds their workspaces, so a new clone is visible without a restart.
+# Nothing the host runs on its own may live under ~/dev: this repo is outside it, since an agent
+# that could edit sandbox.yaml or bin/apply would get its changes run on the host.
 # ~/.agents holds agent config and skills; it is read-only and mounts at the guest home.
-# bin/apply adds ~/dev/workspaces/<project> for each writable ~/dev/<project> mount here, so a
-# project's workspaces are visible exactly when the project is.
 mountType: virtiofs
 mounts:
-- location: "~/dev/datafusion-sandbox"
-  writable: true
-- location: "~/dev/hail"
-  writable: true
-- location: "~/dev/vortex"
+- location: "~/dev"
   writable: true
 - location: "~/.agents"
   mountPoint: "{{.Home}}/.agents"

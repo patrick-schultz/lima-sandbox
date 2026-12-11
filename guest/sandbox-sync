@@ -10,6 +10,21 @@ X="$HOME/.codex"
 [ -d "$A" ] || { echo "sandbox-sync: $A is not mounted" >&2; exit 1; }
 mkdir -p "$C" "$X/skills"
 
+# Projects: every repo that is a host mount or directly inside one, such as /Users/pschulz/dev/hail.
+# Workspaces: the checkouts in <mount>/workspaces/<repo>/<name>. Read on every run, so a new clone
+# is trusted within 10 minutes, or at once after a manual sandbox-sync.
+projects=() workspaces=()
+while read -r mnt; do
+  for d in "$mnt" "$mnt"/*/; do
+    d=${d%/}
+    if [ -e "$d/.git" ] || [ -d "$d/.jj" ]; then projects+=("$d"); fi
+  done
+  for d in "$mnt"/workspaces/*/*/; do
+    d=${d%/}
+    if [ -e "$d/.git" ]; then workspaces+=("$d"); fi
+  done
+done < <(findmnt -rn -t virtiofs -o TARGET | grep '^/Users/')
+
 # Claude settings: host settings.json with the sandbox overlay deep-merged on top.
 # jq's * merges objects recursively; arrays in the overlay replace the base array.
 jq -s '.[0] * .[1]' "$A/claude/settings.json" "$A/claude/settings-sandbox.json" > "$C/settings.json.tmp"
@@ -22,8 +37,15 @@ mv "$C/settings.json.tmp" "$C/settings.json"
 mv "$C/CLAUDE.md.tmp" "$C/CLAUDE.md"
 cp "$C/CLAUDE.md" "$X/AGENTS.md"
 
-# Codex config: full sandbox file, not a merge.
-install -m 0600 "$A/codex/config-sandbox.toml" "$X/config.toml"
+# Codex config: the sandbox file, plus a trust entry for each project it doesn't list. Codex
+# resolves a workspace to its main checkout for trust, so projects are enough.
+cp "$A/codex/config-sandbox.toml" "$X/config.toml.tmp"
+for p in ${projects[@]+"${projects[@]}"}; do
+  grep -qF "[projects.\"$p\"]" "$X/config.toml.tmp" \
+    || printf '\n[projects."%s"]\ntrust_level = "trusted"\n' "$p" >> "$X/config.toml.tmp"
+done
+chmod 0600 "$X/config.toml.tmp"
+mv "$X/config.toml.tmp" "$X/config.toml"
 
 # Codex reads user skills from ~/.codex/skills only. Link every shared skill, drop stale links.
 for skill in "$A"/skills/*/; do
@@ -34,4 +56,23 @@ for link in "$X"/skills/*; do
   [ -L "$link" ] && [ ! -e "$link" ] && rm -f "$link"
 done
 
-echo "sandbox-sync: updated ~/.claude/{settings.json,CLAUDE.md} ~/.codex/{AGENTS.md,config.toml,skills}"
+# Antigravity CLI (agy). Its global rules are ~/.gemini/AGENTS.md, and it finds ~/.agents/skills
+# on its own. Its settings.json is also written by agy itself, e.g. when you trust a folder, so the
+# sandbox overlay is merged onto the current file instead of replacing it. Every mount, project and
+# workspace is added to trustedWorkspaces, so agy does not ask before working in them. Entries
+# whose directory is gone, such as removed worktrees, are dropped.
+G="$HOME/.gemini"
+mkdir -p "$G/antigravity-cli"
+cp "$C/CLAUDE.md" "$G/AGENTS.md"
+S="$G/antigravity-cli/settings.json"
+[ -s "$S" ] || echo '{}' > "$S"
+{ findmnt -rn -t virtiofs -o TARGET | grep '^/Users/'
+  printf '%s\n' ${projects[@]+"${projects[@]}"} ${workspaces[@]+"${workspaces[@]}"}
+  jq -r '.trustedWorkspaces // [] | .[]' "$S" | while read -r d; do [ ! -d "$d" ] || echo "$d"; done
+} | jq -R 'select(length > 0)' | jq -s 'unique' > "$S.trusted"
+jq -s '.[2] as $t | (.[0] * .[1]) | .trustedWorkspaces = $t' \
+  "$S" "$A/antigravity/settings-sandbox.json" "$S.trusted" > "$S.tmp"
+mv "$S.tmp" "$S"
+rm -f "$S.trusted"
+
+echo "sandbox-sync: updated ~/.claude/{settings.json,CLAUDE.md} ~/.codex/{AGENTS.md,config.toml,skills} ~/.gemini/{AGENTS.md,antigravity-cli/settings.json}"

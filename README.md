@@ -1,8 +1,8 @@
 # lima-sandbox
 
-A Lima VM that sandboxes coding agents (Claude Code, Codex) and cross-compiles Rust for x86_64.
+A Lima VM that sandboxes coding agents (Claude Code, Codex, Antigravity CLI) and cross-compiles Rust for x86_64.
 The VM is the safety boundary: agents run inside it with permission prompts off, and only the
-directories listed in `sandbox.yaml` are visible.
+directories listed in `sandbox.yaml` are visible: all of `~/dev`, writable, and the agent config.
 
 Ubuntu 24.04 arm64 under vz, 8 CPUs, 16 GiB + 8 GiB swap, 100 GiB sparse disk plus a 150 GiB XFS
 disk for build output, Rosetta binfmt on, no containerd.
@@ -13,12 +13,12 @@ disk for build output, Rosetta binfmt on, no containerd.
 | --- | --- |
 | `sandbox.yaml` | Lima template. Mounts, resources, and provision steps that reference the files below. |
 | `provision/system.sh` | Root provisioning: apt packages, git from the git-core PPA, cross gcc, mold, gh, Node, OpenJDK 21 and BLAS/LAPACK, jj, ast-grep, pyright, swap, fish as login shell. |
-| `provision/user.sh` | User provisioning: fish and jj config, rustup (nightly default + stable, x86_64 target), cargo config, cargo wrapper link, kache and its daemon, cargo-binstall, cargo-nextest, uv and the uv wrapper link, claude, npm user prefix, codex, humanlayer CLI and its daemon unit, agent config symlinks. |
+| `provision/user.sh` | User provisioning: fish and jj config, rustup (nightly default + stable, x86_64 target), cargo config, cargo wrapper link, kache and its daemon, cargo-binstall, cargo-nextest, uv and the uv wrapper link, claude, agy, npm user prefix, codex, humanlayer CLI and its daemon unit, agent config symlinks. |
 | `guest/sandbox-sync` | Installed at `/usr/local/bin/sandbox-sync` in the guest. Regenerates agent config from `~/.agents`. |
 | `guest/sandbox-cargo`, `guest/sandbox-uv`, `guest/sandbox-gc` | Installed in `/usr/local/bin`, with `~/.local/bin/cargo` and `~/.local/bin/uv` linked to the wrappers. Per-cargo-workspace target dirs and per-uv-workspace venvs, see below. |
 | `guest/jj-adopt-worktree` | Installed in `/usr/local/bin`, and linked at `~/.local/bin` on the host by `bin/apply`. Adopts tool-made git worktrees as jj workspaces, see below. |
 | `guest/gh`, `guest/gh-token`, `guest/git-credential-sandbox` | Installed in `/usr/local/bin`, with `/usr/bin/gh` linked to the `gh` wrapper. Per-owner GitHub token selection, see below. |
-| `bin/apply` | Renders the template and creates or updates the VM. Adds a workspaces mount per project, creates the `cargo` disk, and adds the ssh `Include` on the host. |
+| `bin/apply` | Renders the template and creates or updates the VM. Refuses to run from inside a writable mount, creates the `cargo` disk, and adds the ssh `Include` on the host. |
 
 Provision scripts run on every boot and are idempotent.
 
@@ -31,9 +31,11 @@ via symlinks, so the sandbox sees the same base config as the host.
 | --- | --- |
 | `~/.agents/claude/settings.json` + `settings-sandbox.json` | `~/.claude/settings.json`, deep-merged with jq. Arrays in the overlay replace, not append. |
 | `~/.agents/AGENTS.md` + `AGENTS-sandbox.md` | `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md`, concatenated. |
-| `~/.agents/codex/config-sandbox.toml` | `~/.codex/config.toml`, copied. |
+| `~/.agents/codex/config-sandbox.toml` | `~/.codex/config.toml`, copied, plus a trust entry for each project it doesn't list. |
 | `~/.agents/skills/` | `~/.claude/skills` symlink, and one symlink per skill in `~/.codex/skills/`. |
 | `~/.agents/claude/scripts/` | `~/.claude/scripts` symlink, for the jj worktree hooks. |
+| `~/.agents/AGENTS.md` + `AGENTS-sandbox.md` | `~/.gemini/AGENTS.md` too, the Antigravity CLI's global rules. agy reads `~/.agents/skills` itself. |
+| `~/.agents/antigravity/settings-sandbox.json` | Merged onto `~/.gemini/antigravity-cli/settings.json`, which agy also writes itself. Every `/Users/...` mount is added to `trustedWorkspaces`. The overlay's `toolPermission: always-proceed` and `agentMode: accept-edits` turn prompts off, since `--dangerously-skip-permissions` is a flag, not a setting. |
 
 `sandbox-sync` regenerates these at boot and every 10 minutes from a user timer
 (`systemctl --user list-timers sandbox-sync.timer`). To pick up a host edit sooner, run
@@ -69,22 +71,31 @@ limactl stop sandbox
 picks a new port on every start, and T3 Code keeps the port it saw when its environment was created,
 so it could not reconnect after a restart.
 
-Mounted projects appear at their host paths, e.g. `/Users/pschulz/dev/datafusion-sandbox`, and so do
-their workspaces under `/Users/pschulz/dev/workspaces/`. Cargo builds go to a per-cargo-workspace dir
+`~/dev` appears at its host path, `/Users/pschulz/dev`, so projects like
+`/Users/pschulz/dev/datafusion-sandbox` and their workspaces under `/Users/pschulz/dev/workspaces/`
+have the same paths on both sides. Cargo builds go to a per-cargo-workspace dir
 under `/mnt/lima-cargo/target`, never to `target/` on the mount.
 
-### Adding a project
+### Projects
 
-Add a `mounts` entry to `sandbox.yaml`, add a `[projects."..."]` trust entry to
-`~/.agents/codex/config-sandbox.toml`, and run `bin/apply`. This repo is deliberately not mounted.
-`bin/apply` also mounts the project's workspaces dir, and the project's trust entry covers them.
+Every repo directly in `~/dev` is a project. To add one, clone or create it there; the guest sees it
+at once, with no restart. `sandbox-sync` adds Codex and agy trust entries for it at its next run,
+within 10 minutes, or run `sandbox-sync` in the VM to get them sooner.
+
+The share is all or nothing. Every repo in `~/dev` is writable by agents, including any `.env` in
+it, and an agent can plant code that runs on the host the next time you use that repo there: git
+hooks, a `.envrc`, build scripts. Keep anything an agent should not touch outside `~/dev`.
+
+This repo lives outside `~/dev`, at `~/src/lima-sandbox`, and must stay outside every writable
+mount: `bin/apply` runs it on the host, so an agent that could edit it could run code on the host.
+`bin/apply` refuses to run from inside a writable mount. Hiding it from inside the guest would not
+help, since the guest user has passwordless sudo and could undo that. Before December 2026 projects
+were an allow-list of mounts, one per project plus its workspaces dir.
 
 ### Workspaces
 
 A project's jj workspaces live at `~/dev/workspaces/<project>/<name>` on the host, whoever creates
-them. For every writable `~/dev/<project>` mount, `bin/apply` creates `~/dev/workspaces/<project>`
-and mounts it writable, so a project's workspaces are visible exactly when the project is.
-Workspaces of other repos can live in `~/dev/workspaces` too; the sandbox never sees them.
+them. They are inside the `~/dev` share, so they are visible as soon as they exist.
 
 Workspaces are colocated: each is a jj workspace and a git worktree. `jj workspace add` makes them
 so in a colocated repo since jj 0.46, with relative paths, which turns on git's `relativeWorktrees`
@@ -128,17 +139,18 @@ keeping the checkout and any edits as the working-copy commit on top of git HEAD
   workspace had edits jj had not recorded, and leaves the workspace in place. Nothing is pushed. Ignored files in the worktree, such as `.env`, are deleted.
 - Removing a worktree leaves its jj workspace behind. `jj-adopt-worktree --gc [REPO]` forgets
   workspaces whose directory is gone but whose parent exists. It runs after each adoption, and at
-  boot for every mounted repo.
+  boot for every project that is a jj repo.
 
 ### First run, once per VM
 
 1. `limactl shell sandbox`
 2. `claude` and follow the login flow.
 3. `codex login` and follow the device flow.
-4. For each repo owner you work under, create a fine-grained GitHub token for that owner,
-   limited to the repos you mount, with Contents, Issues, and Pull requests read/write.
+4. `agy` and sign in. Over ssh it prints a URL; open it on the host and paste the code back.
+5. For each repo owner you work under, create a fine-grained GitHub token for that owner,
+   limited to the repos agents should push to, with Contents, Issues, and Pull requests read/write.
    Then in the VM: `gh-token add <owner>` and paste it.
-5. `humanlayer login` and follow the device flow, then `systemctl --user start humanlayer-daemon`.
+6. `humanlayer login` and follow the device flow, then `systemctl --user start humanlayer-daemon`.
    Skip this if you don't use HumanLayer.
 
 These logins and tokens are the only credentials in the VM.

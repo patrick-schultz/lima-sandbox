@@ -20,13 +20,18 @@ done
 # Host side of the transcript mounts in sandbox.yaml.
 mkdir -p "$HOME/.agent-transcripts/sandbox/"{claude-projects,codex-sessions,codex-archived-sessions}
 
-# Projects are the writable ~/dev/<name> mounts. Each also gets ~/dev/workspaces/<name>, where
-# its jj workspaces live, whoever creates them (jj, T3 Code, Zed). Mounting per project keeps
-# workspaces of other repos out of the sandbox.
-PROJECTS='.mounts[] | select(.writable == true and (.location | test("^~/dev/[^/]+$")))'
-yq "$PROJECTS | .location" sandbox.yaml | while read -r loc; do
-  mkdir -p "$HOME/dev/workspaces/${loc#\~/dev/}"
-done
+# This repo must not be visible to the guest: an agent that could edit sandbox.yaml or this script
+# would have its changes run on the host by the next apply. Refuse to run from inside a writable mount.
+here=$(pwd -P)
+while read -r loc; do
+  loc=$(cd "${loc/#\~/$HOME}" 2>/dev/null && pwd -P) || continue
+  case "$here/" in "$loc"/*)
+    echo "apply: $here is inside the writable mount $loc; move this repo out of it" >&2; exit 1 ;;
+  esac
+done < <(yq '.mounts[] | select(.writable == true) | .location' sandbox.yaml)
+
+# Workspaces of every project live here, whoever creates them (jj, T3 Code, Zed).
+mkdir -p "$HOME/dev/workspaces"
 
 # The adopt script runs on the host too, for worktrees that host-side tools create.
 mkdir -p "$HOME/.local/bin"
@@ -36,11 +41,9 @@ ln -sfn "$PWD/guest/jj-adopt-worktree" "$HOME/.local/bin/jj-adopt-worktree"
 # so it survives `limactl delete`. Raw format is sparse; Lima formats it as XFS on first boot.
 [ -d "$LIMA_HOME/_disks/cargo" ] || limactl disk create cargo --size 150GiB --format raw
 
-# Render: add each project's workspaces mount, and inline every provision `file:` reference so the
-# result is self-contained.
+# Render: inline every provision `file:` reference so the result is self-contained.
 mkdir -p build
 yq '
-  .mounts += ['"$PROJECTS"' | {"location": (.location | sub("^~/dev/"; "~/dev/workspaces/")), "writable": true}] |
   with(.provision[] | select(has("file") and .mode == "data"); .content = load_str(.file) | del(.file)) |
   with(.provision[] | select(has("file"));                     .script  = load_str(.file) | del(.file))
 ' sandbox.yaml > build/lima.yaml
